@@ -1,43 +1,32 @@
 using System;
 using System.Collections.Generic;
-using System.Threading;
-using Glim;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
-using Object = UnityEngine.Object;
 
 namespace BakeryGlimPreview
 {
-    /// <summary>Starts Glim's Scene view preview with Bakery's lights and keeps the two in sync.</summary>
-    [InitializeOnLoad]
+    /// <summary>
+    /// Opens and closes the preview and keeps it in sync with the Bakery lights.
+    /// Nothing runs until Open is called, and the scene is only ever read.
+    /// </summary>
     public static class PreviewSession
     {
         const string Title = "Bakery Glim Preview";
         const string AutoRefreshKey = "BakeryGlimPreview.AutoRefresh";
         const double CheckInterval = 0.5;
-        const double RestartDelay = 0.25;
+        const int StopTimeoutMs = 10000;
 
         enum State { Idle, Running, Restarting }
 
         static State _state = State.Idle;
-        static readonly List<LightProxy> Proxies = new List<LightProxy>();
+        static LightReader _lights;
+        static MonoBehaviour _settings;
         static double _nextCheck;
-        static double _stoppedAt;
         static int _startedWith;
         static int _lastSeen;
-        static uint? _userBounces;
-
-        static PreviewSession()
-        {
-            EditorApplication.delayCall += DestroyLeftovers;
-            AssemblyReloadEvents.beforeAssemblyReload += CloseAndWait;
-            EditorApplication.quitting += CloseAndWait;
-            EditorApplication.playModeStateChanged += delegate { Close(); };
-            EditorSceneManager.activeSceneChangedInEditMode += delegate { Close(); };
-        }
 
         public static bool IsOpen
         {
@@ -56,96 +45,107 @@ namespace BakeryGlimPreview
             }
         }
 
+        static uint Bounces
+        {
+            get { return (uint)Mathf.Clamp((int)BakeryReader.Setting(_settings, "renderSettingsBounces", 5f), 0, 100); }
+        }
+
         public static void Open()
         {
             if (_state != State.Idle)
             {
                 return;
             }
-
-            if (Bake.IsPreviewing)
+            Listen(true);
+            _state = State.Restarting;
+            if (!NativeRenderer.IsAlive)
             {
-                // Glim's own preview is open, or ours is still closing
-                RestartWhenStopped();
-                return;
+                Launch(); // otherwise Update does it once the last one has closed
             }
-            Launch();
         }
 
         public static void Refresh()
         {
             if (_state == State.Running)
             {
-                RestartWhenStopped();
+                // the old image stays up until the new one is ready
+                _state = State.Restarting;
+                NativeRenderer.Stop(0);
             }
         }
 
         public static void Close()
         {
-            if (_state == State.Idle)
-            {
-                return;
-            }
-            Finish();
-            ScenePreview.Stop();
+            Close(0);
         }
 
-        static void RestartWhenStopped()
-        {
-            _state = State.Restarting;
-            _stoppedAt = -1;
-            EditorApplication.update -= Update;
-            EditorApplication.update += Update;
-            ScenePreview.Stop();
-        }
-
-        // Glim renders on a background thread, which must not outlive a script reload
-        static void CloseAndWait()
+        static void Close(int waitMs)
         {
             if (_state == State.Idle)
             {
                 return;
             }
-            Close();
-            for (int i = 0; i < 300 && Bake.IsPreviewing; i++)
-            {
-                Thread.Sleep(10);
-            }
-        }
-
-        static void Finish()
-        {
             _state = State.Idle;
+            Listen(false);
+            SceneImage.End();
+            _lights = null;
+            _settings = null;
+            NativeRenderer.Stop(waitMs);
+        }
+
+        // The renderer works on its own thread, which must be gone before scripts reload or Bakery needs the GPU
+        internal static void CloseAndWait()
+        {
+            Close(StopTimeoutMs);
+        }
+
+        static readonly EventHandler BeforeBakeryRender = delegate { CloseAndWait(); };
+
+        static void OnPlayModeChanged(PlayModeStateChange change)
+        {
+            CloseAndWait();
+        }
+
+        static void OnSceneChanged(Scene from, Scene to)
+        {
+            Close();
+        }
+
+        static void Listen(bool on)
+        {
+            // removing first means nothing can be added twice
             EditorApplication.update -= Update;
-            ExposureOverlay.Disable();
-            DestroyProxies();
-            if (_userBounces.HasValue)
+            EditorApplication.quitting -= CloseAndWait;
+            EditorApplication.playModeStateChanged -= OnPlayModeChanged;
+            AssemblyReloadEvents.beforeAssemblyReload -= CloseAndWait;
+            EditorSceneManager.activeSceneChangedInEditMode -= OnSceneChanged;
+            BakeryReader.OnBeforeRender(BeforeBakeryRender, on);
+            if (on)
             {
-                ScenePreview.Bounces = _userBounces.Value;
-                _userBounces = null;
+                EditorApplication.update += Update;
+                EditorApplication.quitting += CloseAndWait;
+                EditorApplication.playModeStateChanged += OnPlayModeChanged;
+                AssemblyReloadEvents.beforeAssemblyReload += CloseAndWait;
+                EditorSceneManager.activeSceneChangedInEditMode += OnSceneChanged;
             }
         }
 
         static void Fail(string message)
         {
-            Finish();
+            Close();
             EditorUtility.DisplayDialog(Title, message, "OK");
         }
 
-        static string FindProblem(Scene scene, SceneView view)
+        static string FindProblem()
         {
             var pipeline = GraphicsSettings.currentRenderPipeline;
             if (pipeline != null && pipeline.GetType().Name.StartsWith("HDRender"))
             {
-                return "HDRP isn't supported, because Glim only works with the Built-in pipeline and URP.";
+                return "HDRP isn't supported, only the Built-in pipeline and URP.";
             }
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
                 return "Exit Play mode first.";
-            }
-            if (Bake.IsBaking)
-            {
-                return "Glim is baking. Wait for it to finish first.";
             }
             if (BakeryReader.IsBakeryRendering)
             {
@@ -155,11 +155,7 @@ namespace BakeryGlimPreview
             {
                 return "Close Prefab Mode first.";
             }
-            if (string.IsNullOrEmpty(scene.path))
-            {
-                return "Save the scene first.";
-            }
-            if (!view)
+            if (!SceneView.lastActiveSceneView)
             {
                 return "Open a Scene view first. The preview is drawn there.";
             }
@@ -168,181 +164,99 @@ namespace BakeryGlimPreview
 
         static void Launch()
         {
-            DestroyProxies();
             BakeryReader.Notes.Clear();
-
-            var scene = SceneManager.GetActiveScene();
-            var sceneView = SceneView.lastActiveSceneView;
-
-            var problem = FindProblem(scene, sceneView);
+            var problem = FindProblem();
             if (problem != null)
             {
                 Fail(problem);
                 return;
             }
 
-            var bakeryLights = BakeryReader.FindLights(scene);
+            var bakeryLights = BakeryReader.FindLights();
             if (bakeryLights.Count == 0)
             {
-                Fail("There are no active Bakery lights in the active scene.");
+                Fail("There are no active Bakery lights in the scene.");
                 return;
             }
 
-            var settings = BakeryReader.FindSettings(scene);
-            if (!_userBounces.HasValue)
-            {
-                _userBounces = ScenePreview.Bounces;
-                ScenePreview.Bounces = (uint)Mathf.Clamp(
-                    (int)BakeryReader.Setting(settings, "renderSettingsBounces", 5f), 0, 100);
-            }
-
-            float emissiveBoost = BakeryReader.Setting(settings, "renderSettingsHackEmissiveBoost", 1f);
-            GameObject tempLightmapper = null;
-            string error = null;
-            bool needsSetup = false;
             try
             {
-                var lightmapper = FindOrCreateLightmapper(scene, out tempLightmapper);
-                if (!lightmapper)
-                {
-                    needsSetup = true;
-                }
-                else
-                {
-                    // Glim leaves this open for a moment after its thread exits, and would then
-                    // reuse the old image size
-                    ScenePreview.End();
+                _settings = BakeryReader.FindSettings();
+                _lights = new LightReader(bakeryLights);
 
-                    using (new SkyFileGuard(scene))
-                    using (new RendererGuard(scene))
-                    using (new BakeryStorageGuard(scene))
-                    using (new UnityLightGuard(scene))
-                    using (new SkyOverride(bakeryLights))
-                    using (new LightMeshProxies(bakeryLights, emissiveBoost))
-                    {
-                        // after UnityLightGuard, so the proxies stay baked
-                        foreach (var light in bakeryLights)
-                        {
-                            var proxy = LightProxy.TryCreate(light);
-                            if (proxy != null)
-                            {
-                                Proxies.Add(proxy);
-                            }
-                        }
-
-                        Bake.Start(lightmapper, CreateConfig(lightmapper, sceneView.camera, PickFalloff(bakeryLights), emissiveBoost));
-                    }
+                var data = new SceneData();
+                data.emissiveBoost = BakeryReader.Setting(_settings, "renderSettingsHackEmissiveBoost", 1f);
+                data.unityFalloff = _lights.UnityFalloff;
+                data.lights = new List<NativeRenderer.LightData>(_lights.Read());
+                NoteUnsupportedSettings();
+                foreach (var cookie in _lights.Cookies)
+                {
+                    data.cookies.Add(MaterialCapture.ReadCookie(cookie));
                 }
+                SkyReader.Read(bakeryLights, data);
+                using (var export = new SceneExport(bakeryLights, data.emissiveBoost,
+                    BakeryReader.SettingLike(_settings, "dither", 0f) > 0f))
+                {
+                    export.Write(data);
+                }
+                NativeRenderer.Start(data, SceneImage.Settings(Bounces));
+            }
+            catch (PreviewException e)
+            {
+                Fail(e.Message);
+                return;
             }
             catch (Exception e)
             {
                 Debug.LogException(e);
-                error = "The preview couldn't start: " + e.Message + "\n\nYour scene was put back as it was. The Console has the details.";
-            }
-            finally
-            {
-                if (tempLightmapper)
-                {
-                    Object.DestroyImmediate(tempLightmapper);
-                }
-            }
-
-            if (needsSetup)
-            {
-                Finish();
-                OfferSetup(scene);
-                return;
-            }
-            if (error != null)
-            {
-                Fail(error);
-                return;
-            }
-            if (!Bake.IsPreviewing)
-            {
-                // cancelled while Glim was preparing the scene
-                Finish();
+                Fail("The preview couldn't start: " + e.Message + "\n\nYour scene wasn't changed. The Console has the details.");
                 return;
             }
 
-            foreach (var proxy in Proxies)
-            {
-                proxy.Hide();
-            }
-
-            ExposureOverlay.Enable();
-            _startedWith = _lastSeen = SceneSignature(scene);
+            SceneImage.Begin(Close);
+            _startedWith = _lastSeen = SceneSignature();
             _nextCheck = EditorApplication.timeSinceStartup + CheckInterval;
             _state = State.Running;
-            EditorApplication.update -= Update;
-            EditorApplication.update += Update;
-        }
-
-        static void OfferSetup(Scene scene)
-        {
-            bool ok = EditorUtility.DisplayDialog(Title,
-                "Glim needs a settings object in this scene. Add a 'Glim Lightmapper' object and save the scene?\n\n" +
-                "This only happens once per scene.", "Add and Save", "Cancel");
-            if (!ok)
-            {
-                return;
-            }
-
-            GlimLightmapper.CreateLightmapBaker();
-            if (EditorSceneManager.SaveScene(scene))
-            {
-                EditorUtility.DisplayDialog(Title, "Done. Click Open Preview again.", "OK");
-            }
         }
 
         static void Update()
         {
-            double time = EditorApplication.timeSinceStartup;
-
             if (_state == State.Restarting)
             {
-                if (Bake.IsPreviewing)
-                {
-                    return;
-                }
-                // Glim's thread clears this flag slightly before it's completely done
-                if (_stoppedAt < 0)
-                {
-                    _stoppedAt = time;
-                }
-                else if (time - _stoppedAt > RestartDelay)
+                if (!NativeRenderer.IsAlive)
                 {
                     Launch();
                 }
                 return;
             }
 
-            if (!Bake.IsPreviewing)
+            if (!NativeRenderer.IsAlive)
             {
-                // closed from Glim, with Escape, or by an error
-                Finish();
+                Fail("The preview stopped: " + (NativeRenderer.Error ?? "unknown reason") + "\n\nYour scene wasn't changed.");
                 return;
             }
 
-            if (BakeryReader.IsBakeryRendering)
+            if (BakeryReader.IsBakeryRendering || PrefabStageUtility.GetCurrentPrefabStage() != null)
             {
-                // leave the GPU to Bakery
-                Close();
+                CloseAndWait();
                 return;
             }
 
-            foreach (var proxy in Proxies)
+            NativeRenderer.UpdateLights(_lights.Read());
+            if (!SceneImage.Update(Bounces))
             {
-                proxy.Sync();
+                Close(); // every Scene view was closed
+                return;
             }
 
+            double time = EditorApplication.timeSinceStartup;
             if (!AutoRefresh || time < _nextCheck)
             {
                 return;
             }
 
             // Restart once a change has settled, not on every step of a drag
-            int now = SceneSignature(SceneManager.GetActiveScene());
+            int now = SceneSignature();
             bool settled = now == _lastSeen;
             _lastSeen = now;
 
@@ -356,101 +270,18 @@ namespace BakeryGlimPreview
             }
         }
 
-        static GlimLightmapper FindOrCreateLightmapper(Scene scene, out GameObject temporary)
-        {
-            temporary = null;
-            foreach (var root in scene.GetRootGameObjects())
-            {
-                var existing = root.GetComponentInChildren<GlimLightmapper>(false);
-                if (existing && CanGlimFind(existing))
-                {
-                    return existing;
-                }
-            }
-
-            temporary = new GameObject(LightProxy.ObjectName);
-            var created = temporary.AddComponent<GlimLightmapper>();
-            return CanGlimFind(created) ? created : null;
-        }
-
-        // Glim looks its component up again by GlobalObjectId, which may not work for unsaved objects
-        static bool CanGlimFind(GlimLightmapper lightmapper)
-        {
-            var id = GlobalObjectId.GetGlobalObjectIdSlow(lightmapper);
-            return GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) == lightmapper;
-        }
-
-        // Bakery picks falloff per light, Glim has one setting for the whole scene
-        static LightFalloffType PickFalloff(List<MonoBehaviour> lights)
-        {
-            int physical = 0;
-            int legacy = 0;
-            foreach (var l in lights)
-            {
-                if (BakeryReader.Kind(l) != BakeryReader.Point)
-                {
-                    continue;
-                }
-                if (BakeryReader.Bool(l, "realisticFalloff", false))
-                {
-                    physical++;
-                }
-                else
-                {
-                    legacy++;
-                }
-            }
-
-            if (physical > 0 && legacy > 0)
-            {
-                BakeryReader.Note(
-                    "Some point lights use physical falloff and some don't. Glim supports one per scene, so the more common one is used.");
-            }
-            return physical > legacy ? LightFalloffType.InverseSquare : LightFalloffType.LegacyBIRP;
-        }
-
-        // Same values as Glim's own Preview button, except for the falloff and emissive boost
-        static Bindings.GlimConfig CreateConfig(GlimLightmapper s, Camera camera, LightFalloffType falloff, float emissiveBoost)
-        {
-            var size = new Bindings.LightmapSettings(
-                ScenePreview.InitialWidth, ScenePreview.InitialHeight, false, false, false, false);
-
-            return new Bindings.GlimConfig(
-                Bindings.CoordinateSystem.Unity,
-                ScenePreview.Samples,
-                ScenePreview.Samples,
-                ScenePreview.Samples,
-                ScenePreview.Bounces,
-                true,
-                s.hardwareRayTracing,
-                ScenePreview.ThrottleMs,
-                size,
-                camera.transform.position,
-                camera.transform.forward,
-                s.lightProbeSamples,
-                falloff,
-                s.lightTree,
-                s.lightmapMode,
-                SkyboxCapture.AmbientIntensity,
-                s.indirectMultiplier,
-                0.0f,
-                emissiveBoost,
-                s.ambientOcclusion,
-                s.ambientOcclusionRange,
-                s.coverageMaxSamples,
-                s.coverageMinThreshold,
-                s.antiAliasing,
-                s.leakDetection);
-        }
-
-        /// <summary>Changes whenever something changes that Glim only reads at startup.</summary>
-        static int SceneSignature(Scene scene)
+        /// <summary>Changes whenever something changes that can't be updated while the renderer runs.</summary>
+        static int SceneSignature()
         {
             unchecked
             {
                 int hash = 17;
+                hash = hash * 31 + BakeryReader.Setting(_settings, "renderSettingsHackEmissiveBoost", 1f).GetHashCode();
+                hash = hash * 31 + BakeryReader.SettingLike(_settings, "dither", 0f).GetHashCode();
 
-                foreach (var l in BakeryReader.FindLights(scene))
+                var lights = BakeryReader.FindLights();
+                hash = hash * 31 + (int)LightReader.PickFalloff(lights);
+                foreach (var l in lights)
                 {
                     var kind = BakeryReader.Kind(l);
                     hash = hash * 31 + l.GetHashCode();
@@ -469,6 +300,7 @@ namespace BakeryGlimPreview
                         hash = hash * 31 + BakeryReader.Float(l, "intensity", 1f).GetHashCode();
                         hash = hash * 31 + (BakeryReader.Bool(l, "hemispherical", false) ? 1 : 0);
                         hash = hash * 31 + (cubemap ? cubemap.GetHashCode() : 0);
+                        hash = hash * 31 + (cubemap ? l.transform.localToWorldMatrix.GetHashCode() : 0);
                     }
                     else if (kind == BakeryReader.LightMesh && !BakeryReader.AreaLight(l))
                     {
@@ -476,70 +308,61 @@ namespace BakeryGlimPreview
                         hash = hash * 31 + BakeryReader.Color(l, "color").GetHashCode();
                         hash = hash * 31 + BakeryReader.Float(l, "intensity", 1f).GetHashCode();
                         hash = hash * 31 + (texture ? texture.GetHashCode() : 0);
+                        hash = hash * 31 + (BakeryReader.OptionalBool(l, "selfShadow", true) ? 1 : 0);
                         hash = hash * 31 + l.transform.localToWorldMatrix.GetHashCode();
                     }
                 }
 
                 var materials = new List<Material>();
                 var materialHashes = new Dictionary<Material, int>();
-                foreach (var root in scene.GetRootGameObjects())
+                foreach (var r in SceneExport.FindRenderers())
                 {
-                    foreach (var r in root.GetComponentsInChildren<MeshRenderer>(false))
+                    var filter = r.GetComponent<MeshFilter>();
+                    var mesh = filter ? filter.sharedMesh : null;
+                    hash = hash * 31 + r.GetHashCode();
+                    hash = hash * 31 + (int)r.shadowCastingMode;
+                    hash = hash * 31 + r.transform.localToWorldMatrix.GetHashCode();
+                    hash = hash * 31 + (mesh ? mesh.GetHashCode() : 0);
+
+                    r.GetSharedMaterials(materials);
+                    foreach (var m in materials)
                     {
-                        if (!r.enabled || !GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI))
+                        if (!m)
                         {
                             continue;
                         }
-
-                        var filter = r.GetComponent<MeshFilter>();
-                        var mesh = filter ? filter.sharedMesh : null;
-                        hash = hash * 31 + r.GetHashCode();
-                        hash = hash * 31 + r.transform.localToWorldMatrix.GetHashCode();
-                        hash = hash * 31 + (mesh ? mesh.GetHashCode() : 0);
-
-                        r.GetSharedMaterials(materials);
-                        foreach (var m in materials)
+                        int mh;
+                        if (!materialHashes.TryGetValue(m, out mh))
                         {
-                            if (!m)
-                            {
-                                continue;
-                            }
-                            int mh;
-                            if (!materialHashes.TryGetValue(m, out mh))
-                            {
-                                mh = m.GetHashCode() * 31 + m.ComputeCRC();
-                                materialHashes.Add(m, mh);
-                            }
-                            hash = hash * 31 + mh;
+                            mh = m.GetHashCode() * 31 + m.ComputeCRC();
+                            materialHashes.Add(m, mh);
                         }
+                        hash = hash * 31 + mh;
                     }
+                }
+
+                foreach (var t in SceneExport.FindTerrains())
+                {
+                    hash = hash * 31 + t.terrainData.GetHashCode();
+                    hash = hash * 31 + t.transform.localToWorldMatrix.GetHashCode();
                 }
                 return hash;
             }
         }
 
-        static void DestroyProxies()
+        static void NoteUnsupportedSettings()
         {
-            foreach (var proxy in Proxies)
+            if (!Mathf.Approximately(BakeryReader.SettingLike(_settings, "indirectBoost", 1f), 1f))
             {
-                proxy.Destroy();
+                BakeryReader.Note("Indirect boost isn't previewed.");
             }
-            Proxies.Clear();
-        }
-
-        // Hidden objects survive script reloads, so clear out anything an interrupted session left
-        static void DestroyLeftovers()
-        {
-            if (_state != State.Idle)
+            if (BakeryReader.SettingLike(_settings, "backfaceGI", 0f) > 0f)
             {
-                return;
+                BakeryReader.Note("Backface GI isn't previewed.");
             }
-            foreach (var go in Resources.FindObjectsOfTypeAll<GameObject>())
+            if (BakeryReader.SettingLike(_settings, "AOIntensity", 0f) > 0f)
             {
-                if (go && go.name == LightProxy.ObjectName && !EditorUtility.IsPersistent(go))
-                {
-                    Object.DestroyImmediate(go);
-                }
+                BakeryReader.Note("Ambient occlusion isn't previewed.");
             }
         }
     }

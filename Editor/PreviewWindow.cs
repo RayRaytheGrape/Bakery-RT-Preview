@@ -38,15 +38,20 @@ namespace BakeryGlimPreview
 
             if (open)
             {
-                EditorGUILayout.HelpBox("Preview is active", MessageType.Info);
+                var stats = SceneImage.Stats;
+                EditorGUILayout.HelpBox(stats.samples == 0
+                    ? "Starting..."
+                    : "Preview is active (" + stats.sample + "/" + stats.samples + " samples)", MessageType.Info);
             }
 
             EditorGUI.BeginChangeCheck();
-            ExposureOverlay.Value = EditorGUILayout.Slider("Exposure", ExposureOverlay.Value, 0f, 10f);
+            SceneImage.Exposure = EditorGUILayout.Slider("Exposure", SceneImage.Exposure, 0f, 10f);
             if (EditorGUI.EndChangeCheck())
             {
                 SceneView.RepaintAll();
             }
+
+            SceneImage.Scale = EditorGUILayout.Slider("Resolution", SceneImage.Scale, 0.25f, 1f);
 
             PreviewSession.AutoRefresh = EditorGUILayout.Toggle(
                 new GUIContent("Auto refresh", "Restarts the preview when geometry, materials, the sky or Light Meshes change"),

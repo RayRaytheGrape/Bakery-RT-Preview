@@ -1,25 +1,25 @@
 # Bakery Glim Preview
 
-This was created because for some reason a real time preview is not included in the 55 dollar program. Uses [Glim](https://github.com/z3y/glim) to do the rendering.
+This was created because for some reason a real time preview is not included in the 55 dollar program. Made for VRChat worlds. Uses [Glim](https://github.com/z3y/glim) to do the rendering.
 
-You need Bakery and Glim already in your project. This isn't related to the paid Bakery add-on.
+You need Bakery already in your project. You don't need to install Glim, the part that does the rendering is included. This isn't related to the paid Bakery add-on.
 
-**This is an early version and hasn't been thoroughly tested in a yet.**
+This is an early version and hasn't been tested in a real Unity project yet, so try it on a copy first.
 
 ## Installing
 
-Needs Unity 2022.3+ and Glim 0.15.2+.
+Needs Windows, Unity 2022.3+ and [Git](https://git-scm.com/downloads) (Unity uses it to download the package).
 
 Package Manager > + > Add package from git URL, then paste the link to this repo with `.git` on the end.
 
-If `Bakery > Glim Preview` doesn't show up, your Glim is probably missing or too old.
+If `Bakery > Glim Preview` doesn't show up, check the Console for red errors.
 
 ## Using it
 
-Open `Bakery > Glim Preview` and click **Open Preview**. Click **Close Preview** or press Escape when you're done, then bake in Bakery like normal.
+Open `Bakery > Glim Preview` and click **Open Preview**. You can move lights and change their settings while it's open. Click **Close Preview** or press Escape when you're done, then bake in Bakery like normal.
 
 If something looks wrong, close the scene without saving and open an issue with whatever is in the Console.
 
 ## License
 
-MIT
+MIT. Glim's licenses are in the `ThirdParty` folder.

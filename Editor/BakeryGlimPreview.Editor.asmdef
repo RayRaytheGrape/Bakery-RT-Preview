@@ -1,20 +1,16 @@
 {
     "name": "BakeryGlimPreview.Editor",
     "rootNamespace": "BakeryGlimPreview",
-    "references": ["com.z3y.glim.editor", "com.z3y.glim.runtime"],
-    "includePlatforms": ["Editor"],
+    "references": [],
+    "includePlatforms": [
+        "Editor"
+    ],
     "excludePlatforms": [],
     "allowUnsafeCode": false,
     "overrideReferences": false,
     "precompiledReferences": [],
     "autoReferenced": false,
-    "defineConstraints": ["BGP_GLIM_INSTALLED"],
-    "versionDefines": [
-        {
-            "name": "io.github.z3y.glim",
-            "expression": "0.15.2",
-            "define": "BGP_GLIM_INSTALLED"
-        }
-    ],
+    "defineConstraints": [],
+    "versionDefines": [],
     "noEngineReferences": false
 }

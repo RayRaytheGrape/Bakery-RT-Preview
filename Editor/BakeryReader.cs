@@ -42,11 +42,27 @@ namespace BakeryGlimPreview
             return light && (light.type == LightType.Rectangle || light.type == LightType.Disc) ? light : null;
         }
 
-        /// <summary>Active, enabled Bakery lights in the scene. Glim only looks at the active scene too.</summary>
-        public static List<MonoBehaviour> FindLights(Scene scene)
+        /// <summary>The root objects of every loaded scene, since Bakery bakes them together. The active scene comes first.</summary>
+        public static List<GameObject> Roots()
+        {
+            var active = SceneManager.GetActiveScene();
+            var roots = new List<GameObject>(active.GetRootGameObjects());
+            for (int i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var scene = SceneManager.GetSceneAt(i);
+                if (scene.isLoaded && scene != active)
+                {
+                    roots.AddRange(scene.GetRootGameObjects());
+                }
+            }
+            return roots;
+        }
+
+        /// <summary>Active, enabled Bakery lights.</summary>
+        public static List<MonoBehaviour> FindLights()
         {
             var result = new List<MonoBehaviour>();
-            foreach (var root in scene.GetRootGameObjects())
+            foreach (var root in Roots())
             {
                 foreach (var mb in root.GetComponentsInChildren<MonoBehaviour>(false))
                 {
@@ -109,9 +125,9 @@ namespace BakeryGlimPreview
         }
 
         /// <summary>Finds Bakery's hidden settings object, which holds the bounce count and boosts.</summary>
-        public static MonoBehaviour FindSettings(Scene scene)
+        public static MonoBehaviour FindSettings()
         {
-            foreach (var root in scene.GetRootGameObjects())
+            foreach (var root in Roots())
             {
                 foreach (var mb in root.GetComponentsInChildren<MonoBehaviour>(true))
                 {
@@ -130,10 +146,40 @@ namespace BakeryGlimPreview
             return v == null ? fallback : Convert.ToSingle(v);
         }
 
-        static FieldInfo _bakeInProgress;
+        /// <summary>A setting found by part of its name, for ones that differ between Bakery versions.</summary>
+        public static float SettingLike(MonoBehaviour settings, string part, float fallback)
+        {
+            if (settings)
+            {
+                foreach (var field in settings.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    bool number = field.FieldType == typeof(float) || field.FieldType == typeof(int) || field.FieldType == typeof(bool);
+                    if (number && field.Name.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return Convert.ToSingle(field.GetValue(settings));
+                    }
+                }
+            }
+            return fallback;
+        }
+
+        /// <summary>Like Float, but for settings only some Bakery versions have.</summary>
+        public static float OptionalFloat(MonoBehaviour mb, string field, float fallback)
+        {
+            var v = Get(mb, field);
+            return v is float ? (float)v : fallback;
+        }
+
+        public static bool OptionalBool(MonoBehaviour mb, string field, bool fallback)
+        {
+            var v = Get(mb, field);
+            return v is bool ? (bool)v : fallback;
+        }
+
+        static Type _renderer;
         static bool _searched;
 
-        public static bool IsBakeryRendering
+        static Type Renderer
         {
             get
             {
@@ -142,15 +188,42 @@ namespace BakeryGlimPreview
                     _searched = true;
                     foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
                     {
-                        var type = assembly.GetType("ftRenderLightmap", false);
-                        if (type != null)
+                        _renderer = assembly.GetType("ftRenderLightmap", false);
+                        if (_renderer != null)
                         {
-                            _bakeInProgress = type.GetField("bakeInProgress", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
                             break;
                         }
                     }
                 }
-                return _bakeInProgress != null && _bakeInProgress.FieldType == typeof(bool) && (bool)_bakeInProgress.GetValue(null);
+                return _renderer;
+            }
+        }
+
+        const BindingFlags Statics = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+
+        public static bool IsBakeryRendering
+        {
+            get
+            {
+                var field = Renderer == null ? null : Renderer.GetField("bakeInProgress", Statics);
+                return field != null && field.FieldType == typeof(bool) && (bool)field.GetValue(null);
+            }
+        }
+
+        /// <summary>Bakery raises this right before a full render, before it touches the scene.</summary>
+        public static void OnBeforeRender(EventHandler handler, bool subscribe)
+        {
+            var info = Renderer == null ? null : Renderer.GetEvent("OnPreFullRender", Statics);
+            if (info == null || info.EventHandlerType != typeof(EventHandler))
+            {
+                return; // IsBakeryRendering still catches it a moment later
+            }
+
+            // removing first means it can never be added twice
+            info.RemoveEventHandler(null, handler);
+            if (subscribe)
+            {
+                info.AddEventHandler(null, handler);
             }
         }
 
