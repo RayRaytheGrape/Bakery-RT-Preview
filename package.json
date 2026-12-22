@@ -1,0 +1,8 @@
+{
+  "name": "com.community.bakery-glim-preview",
+  "version": "0.2.0",
+  "displayName": "Bakery Glim Preview (unofficial)",
+  "description": "Preview Bakery lighting in the Scene view using Glim. Needs Bakery and Glim installed.",
+  "unity": "2022.3",
+  "license": "MIT"
+}
