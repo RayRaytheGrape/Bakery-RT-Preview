@@ -1,6 +1,6 @@
 {
   "name": "com.community.bakery-glim-preview",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "displayName": "Bakery Glim Preview (unofficial)",
   "description": "Preview Bakery lighting in the Scene view, made for VRChat worlds. Uses Glim's renderer, which is included. Needs Bakery.",
   "unity": "2022.3",

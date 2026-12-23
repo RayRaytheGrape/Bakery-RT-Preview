@@ -186,6 +186,88 @@ namespace BakeryGlimPreview
                     AddItem(renderer, null);
                 }
             }
+            NoteUnbakedGlow(lightMeshes);
+        }
+
+        /// <summary>Bakery only bakes light from some glowing objects. Says which ones are left out, and why.</summary>
+        static void NoteUnbakedGlow(HashSet<Renderer> lightMeshes)
+        {
+            var notBaked = new List<string>();
+            var notStatic = new List<string>();
+            var noShadows = new List<string>();
+            foreach (var root in BakeryReader.Roots())
+            {
+                foreach (var r in root.GetComponentsInChildren<MeshRenderer>(false))
+                {
+                    if (!r.enabled || lightMeshes.Contains(r))
+                    {
+                        continue;
+                    }
+                    foreach (var material in r.sharedMaterials)
+                    {
+                        if (!material || !Glows(material))
+                        {
+                            continue;
+                        }
+                        if (!IsStatic(r.gameObject))
+                        {
+                            AddOnce(notStatic, r.name);
+                        }
+                        else if (!MaterialCapture.IsEmissive(material))
+                        {
+                            AddOnce(notBaked, material.name);
+                        }
+                        else if (r.shadowCastingMode == ShadowCastingMode.Off)
+                        {
+                            AddOnce(noShadows, r.name);
+                        }
+                    }
+                }
+            }
+
+            if (notBaked.Count > 0)
+            {
+                BakeryReader.Note("These materials glow, but Bakery won't bake light from them until their emission's Global Illumination is set to Baked: " + Names(notBaked));
+            }
+            if (notStatic.Count > 0)
+            {
+                BakeryReader.Note("These objects glow, but Bakery won't bake light from them until they're marked Contribute GI (static): " + Names(notStatic));
+            }
+            if (noShadows.Count > 0)
+            {
+                BakeryReader.Note("These objects glow, but Bakery needs Cast Shadows turned on to bake light from them: " + Names(noShadows));
+            }
+        }
+
+        static void AddOnce(List<string> names, string name)
+        {
+            if (!names.Contains(name))
+            {
+                names.Add(name);
+            }
+        }
+
+        static string Names(List<string> names)
+        {
+            const int shown = 5;
+            return names.Count <= shown
+                ? string.Join(", ", names.ToArray())
+                : string.Join(", ", names.GetRange(0, shown).ToArray()) + " and " + (names.Count - shown) + " more";
+        }
+
+        /// <summary>Whether a material has its emission turned on, for the common ways shaders do that.</summary>
+        static bool Glows(Material material)
+        {
+            if (!material.HasProperty("_EmissionColor") || material.GetColor("_EmissionColor").maxColorComponent <= 0f)
+            {
+                return false;
+            }
+            return material.IsKeywordEnabled("_EMISSION") || IsOn(material, "_EnableEmission") || IsOn(material, "_UseEmission");
+        }
+
+        static bool IsOn(Material material, string property)
+        {
+            return material.HasProperty(property) && material.GetFloat(property) > 0f;
         }
 
         /// <summary>A Light Mesh emits its Bakery color, whatever its own material looks like.</summary>
@@ -221,7 +303,7 @@ namespace BakeryGlimPreview
         /// <summary>What Bakery's manual says it assumes for materials without a META pass.</summary>
         Material Capturable(Material material)
         {
-            if (!material || material.FindPass("META") >= 0)
+            if (!material || MaterialCapture.MetaPass(material) >= 0)
             {
                 return material;
             }

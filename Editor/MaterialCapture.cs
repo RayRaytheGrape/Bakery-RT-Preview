@@ -23,6 +23,8 @@ namespace BakeryGlimPreview
             new Vector2(0f, 0f)
         };
 
+        static readonly Vector2[] EmissionOffsets = FineOffsets();
+
         static readonly string[] Vectors = { "unity_MetaVertexControl", "unity_MetaFragmentControl", "unity_LightmapST" };
         static readonly string[] Floats =
         {
@@ -74,10 +76,47 @@ namespace BakeryGlimPreview
             }
         }
 
+        /// <summary>
+        /// Adds steps smaller than a texel, or a glowing strip that's thinner than one could slip between
+        /// the pixels and give no light at all.
+        /// </summary>
+        static Vector2[] FineOffsets()
+        {
+            var offsets = new List<Vector2>(Offsets);
+            offsets.RemoveAt(offsets.Count - 1);
+            for (int i = 4; i > 0; i--)
+            {
+                float step = i / 8f;
+                offsets.Add(new Vector2(-step, 0f));
+                offsets.Add(new Vector2(step, 0f));
+                offsets.Add(new Vector2(0f, -step));
+                offsets.Add(new Vector2(0f, step));
+            }
+            offsets.Add(Vector2.zero);
+            return offsets.ToArray();
+        }
+
+        /// <summary>Bakery's own rule for which materials light the scene.</summary>
         public static bool IsEmissive(Material material)
         {
             return (material.globalIlluminationFlags & MaterialGlobalIlluminationFlags.BakedEmissive) != 0;
         }
+
+        /// <summary>The pass lightmappers read materials with, or -1. Some shaders leave it without a name.</summary>
+        public static int MetaPass(Material material)
+        {
+            int pass = material.FindPass("META");
+            for (int i = 0; pass < 0 && material.shader && i < material.passCount; i++)
+            {
+                if (string.Equals(material.shader.FindPassTagValue(i, LightMode).name, "Meta", StringComparison.OrdinalIgnoreCase))
+                {
+                    pass = i;
+                }
+            }
+            return pass;
+        }
+
+        static readonly ShaderTagId LightMode = new ShaderTagId("LightMode");
 
         public AtlasPage Capture(List<SceneExport.Item> items, int size)
         {
@@ -149,7 +188,7 @@ namespace BakeryGlimPreview
                 {
                     var material = item.captured[i];
                     bool skip = !material || (emission && !IsEmissive(material));
-                    passes[i] = skip ? -1 : material.FindPass("META");
+                    passes[i] = skip ? -1 : MetaPass(material);
                     any |= passes[i] >= 0;
                 }
                 if (!any)
@@ -167,7 +206,7 @@ namespace BakeryGlimPreview
                     st.w = 1f - st.w;
                 }
 
-                foreach (var offset in Offsets)
+                foreach (var offset in emission ? EmissionOffsets : Offsets)
                 {
                     cmd.SetGlobalVector("unity_LightmapST", new Vector4(st.x, st.y, st.z + offset.x / size, st.w + offset.y / size));
                     for (int i = 0; i < passes.Length; i++)

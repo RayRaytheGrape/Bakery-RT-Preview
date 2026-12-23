@@ -173,12 +173,6 @@ namespace BakeryGlimPreview
             }
 
             var bakeryLights = BakeryReader.FindLights();
-            if (bakeryLights.Count == 0)
-            {
-                Fail("There are no active Bakery lights in the scene.");
-                return;
-            }
-
             try
             {
                 _settings = BakeryReader.FindSettings();
@@ -198,6 +192,10 @@ namespace BakeryGlimPreview
                     BakeryReader.SettingLike(_settings, "dither", 0f) > 0f))
                 {
                     export.Write(data);
+                }
+                if (bakeryLights.Count == 0 && !data.meshes.Exists(m => m.emissive))
+                {
+                    throw new PreviewException("Nothing in the scene gives off light that Bakery would bake. Add a Bakery light or a static object with a glowing material.");
                 }
                 NativeRenderer.Start(data, SceneImage.Settings(Bounces));
             }
@@ -335,6 +333,7 @@ namespace BakeryGlimPreview
                         if (!materialHashes.TryGetValue(m, out mh))
                         {
                             mh = m.GetHashCode() * 31 + m.ComputeCRC();
+                            mh = mh * 31 + (int)m.globalIlluminationFlags;
                             materialHashes.Add(m, mh);
                         }
                         hash = hash * 31 + mh;
