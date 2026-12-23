@@ -9,7 +9,7 @@ namespace BakeryGlimPreview
         static void Open()
         {
             var window = GetWindow<PreviewWindow>("Glim Preview");
-            window.minSize = new Vector2(260, 150);
+            window.minSize = new Vector2(260, 170);
         }
 
         void OnInspectorUpdate()
@@ -44,6 +44,10 @@ namespace BakeryGlimPreview
                     : "Preview is active (" + stats.sample + "/" + stats.samples + " samples)", MessageType.Info);
             }
 
+            PreviewSession.Quality = (Quality)EditorGUILayout.EnumPopup(
+                new GUIContent("Quality", "Higher has sharper textures and less grain, but takes longer and uses more graphics memory"),
+                PreviewSession.Quality);
+
             EditorGUI.BeginChangeCheck();
             SceneImage.Exposure = EditorGUILayout.Slider("Exposure", SceneImage.Exposure, 0f, 10f);
             if (EditorGUI.EndChangeCheck())
@@ -51,7 +55,9 @@ namespace BakeryGlimPreview
                 SceneView.RepaintAll();
             }
 
-            SceneImage.Scale = EditorGUILayout.Slider("Resolution", SceneImage.Scale, 0.25f, 1f);
+            SceneImage.Scale = EditorGUILayout.Slider(
+                new GUIContent("Resolution", "Above 1 smooths jagged edges, but is slower"), SceneImage.Scale, 0.25f, 2f);
+
 
             PreviewSession.AutoRefresh = EditorGUILayout.Toggle(
                 new GUIContent("Auto refresh", "Restarts the preview when geometry, materials, the sky or Light Meshes change"),

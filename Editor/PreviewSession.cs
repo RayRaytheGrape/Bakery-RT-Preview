@@ -16,6 +16,7 @@ namespace BakeryGlimPreview
     {
         const string Title = "Bakery Glim Preview";
         const string AutoRefreshKey = "BakeryGlimPreview.AutoRefresh";
+        const string QualityKey = "BakeryGlimPreview.Quality";
         const double CheckInterval = 0.5;
         const int StopTimeoutMs = 10000;
 
@@ -41,6 +42,19 @@ namespace BakeryGlimPreview
                 if (value != AutoRefresh)
                 {
                     EditorPrefs.SetBool(AutoRefreshKey, value);
+                }
+            }
+        }
+
+        public static Quality Quality
+        {
+            get { return (Quality)Mathf.Clamp(EditorPrefs.GetInt(QualityKey, (int)Quality.Medium), 0, (int)Quality.High); }
+            set
+            {
+                if (value != Quality)
+                {
+                    EditorPrefs.SetInt(QualityKey, (int)value);
+                    Refresh();
                 }
             }
         }
@@ -189,7 +203,8 @@ namespace BakeryGlimPreview
                 }
                 SkyReader.Read(bakeryLights, data);
                 using (var export = new SceneExport(bakeryLights, data.emissiveBoost,
-                    BakeryReader.SettingLike(_settings, "dither", 0f) > 0f))
+                    BakeryReader.SettingLike(_settings, "dither", 0f) > 0f,
+                    AtlasBudget.For(Quality, SystemInfo.graphicsMemorySize)))
                 {
                     export.Write(data);
                 }
@@ -230,7 +245,8 @@ namespace BakeryGlimPreview
 
             if (!NativeRenderer.IsAlive)
             {
-                Fail("The preview stopped: " + (NativeRenderer.Error ?? "unknown reason") + "\n\nYour scene wasn't changed.");
+                Fail("The preview stopped: " + (NativeRenderer.Error ?? "unknown reason") + "\n\nYour scene wasn't changed." +
+                    (Quality == Quality.Low ? "" : " If this keeps happening, set Quality to Low, it uses less graphics memory."));
                 return;
             }
 

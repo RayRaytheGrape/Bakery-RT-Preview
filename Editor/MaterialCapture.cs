@@ -37,6 +37,7 @@ namespace BakeryGlimPreview
         readonly RenderTexture _active = RenderTexture.active;
         Material _terrainMaterial;
         Mesh _quad;
+        byte[] _black;
 
         public MaterialCapture()
         {
@@ -120,12 +121,23 @@ namespace BakeryGlimPreview
 
         public AtlasPage Capture(List<SceneExport.Item> items, int size)
         {
+            bool emissive = items.Exists(item => Array.Exists(item.captured, m => m && IsEmissive(m)));
             return new AtlasPage
             {
                 size = size,
                 albedo = Draw(size, false, cmd => DrawItems(cmd, items, size, false)),
-                emission = Draw(size, true, cmd => DrawItems(cmd, items, size, true)),
+                emission = emissive ? Draw(size, true, cmd => DrawItems(cmd, items, size, true)) : Black(size),
             };
+        }
+
+        /// <summary>Emission for pages where nothing glows. They all share one, because it's big.</summary>
+        byte[] Black(int size)
+        {
+            if (_black == null || _black.Length != size * size * 4)
+            {
+                _black = new byte[size * size * 4];
+            }
+            return _black;
         }
 
         static byte[] Draw(int size, bool emission, Action<CommandBuffer> draw)
@@ -240,7 +252,7 @@ namespace BakeryGlimPreview
             {
                 size = size,
                 albedo = Draw(size, false, cmd => DrawTerrain(cmd, data)),
-                emission = new byte[size * size * 4],
+                emission = Black(size),
             };
         }
 

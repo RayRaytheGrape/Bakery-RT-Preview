@@ -15,12 +15,10 @@ namespace BakeryGlimPreview
     /// </summary>
     internal sealed class SceneExport : IDisposable
     {
-        const int PageSize = 2048;
-        const int MaxPages = 8;
+        const int MinPageSize = 1024;
         const int Padding = 4;
         const int MinTile = 8;
-        const int MaxTile = 1020;
-        const float MaxTexelsPerUnit = 64f;
+        const float MaxEmptySpace = 16f;
         const int TerrainPageSize = 1024;
         const int TerrainCells = 256;
 
@@ -34,7 +32,7 @@ namespace BakeryGlimPreview
             public Material[] captured; // the same, except for stand-ins
             public bool noShadows;
             public Rect uvBounds;
-            public float area;
+            public Vector2 extent; // meters
             public int page;
             public Vector4 atlasST;
         }
@@ -42,30 +40,33 @@ namespace BakeryGlimPreview
         readonly List<MonoBehaviour> _lights;
         readonly float _emissiveBoost;
         readonly bool _dither;
+        readonly AtlasBudget _budget;
         readonly Dictionary<Material, Material> _standIns = new Dictionary<Material, Material>();
         readonly List<Item> _items = new List<Item>();
         readonly List<Object> _temporary = new List<Object>();
         readonly Dictionary<Mesh, Mesh> _prepared = new Dictionary<Mesh, Mesh>();
         readonly Dictionary<Texture, int> _alphaIndices = new Dictionary<Texture, int>();
 
-        public SceneExport(List<MonoBehaviour> bakeryLights, float emissiveBoost, bool ditherTransparency)
+        public SceneExport(List<MonoBehaviour> bakeryLights, float emissiveBoost, bool ditherTransparency, AtlasBudget budget)
         {
             _lights = bakeryLights;
             _emissiveBoost = emissiveBoost;
             _dither = ditherTransparency;
+            _budget = budget;
         }
 
         public void Write(SceneData result)
         {
             CollectItems();
-            int pages = AssignAtlas(_items);
+            int pageSize;
+            int pages = AssignAtlas(_items, _budget, out pageSize);
 
             using (var capture = new MaterialCapture())
             {
                 for (int i = 0; i < pages; i++)
                 {
                     int page = i;
-                    result.pages.Add(capture.Capture(_items.FindAll(item => item.page == page), PageSize));
+                    result.pages.Add(capture.Capture(_items.FindAll(item => item.page == page), pageSize));
                 }
 
                 foreach (var item in _items)
@@ -366,6 +367,7 @@ namespace BakeryGlimPreview
                 }
             }
 
+            var uvs = GetUVs(mesh, 1);
             var item = new Item
             {
                 renderer = renderer,
@@ -374,9 +376,9 @@ namespace BakeryGlimPreview
                 materials = materials,
                 captured = Array.ConvertAll(materials, m => Capturable(m)),
                 noShadows = renderer.shadowCastingMode == ShadowCastingMode.Off,
-                uvBounds = Bounds(GetUVs(mesh, 1)),
+                uvBounds = Bounds(uvs),
             };
-            item.area = WorldArea(mesh, item.matrix);
+            item.extent = Extent(mesh, item.matrix, uvs, item.uvBounds);
             _items.Add(item);
             return true;
         }
@@ -447,39 +449,91 @@ namespace BakeryGlimPreview
             return new Rect(minX, minY, maxX - minX, maxY - minY);
         }
 
-        static float WorldArea(Mesh mesh, Matrix4x4 matrix)
+        /// <summary>
+        /// How many meters the UV bounds span in each direction. Going by this instead of the surface area keeps
+        /// long walls and badly packed UVs as sharp as everything else.
+        /// </summary>
+        static Vector2 Extent(Mesh mesh, Matrix4x4 matrix, List<Vector2> uvs, Rect bounds)
         {
             var vertices = new List<Vector3>();
             mesh.GetVertices(vertices);
             float area = 0f;
+            float mapped = 0f;
+            float alongU = 0f;
+            float alongV = 0f;
             for (int s = 0; s < mesh.subMeshCount; s++)
             {
                 var indices = Triangles(mesh, s);
-                for (int i = 0; indices != null && i < indices.Count; i += 3)
+                for (int i = 0; indices != null && i + 2 < indices.Count; i += 3)
                 {
-                    var a = vertices[indices[i]];
-                    var ab = matrix.MultiplyVector(vertices[indices[i + 1]] - a);
-                    var ac = matrix.MultiplyVector(vertices[indices[i + 2]] - a);
-                    area += Vector3.Cross(ab, ac).magnitude * 0.5f;
+                    int a = indices[i];
+                    int b = indices[i + 1];
+                    int c = indices[i + 2];
+                    var ab = matrix.MultiplyVector(vertices[b] - vertices[a]);
+                    var ac = matrix.MultiplyVector(vertices[c] - vertices[a]);
+                    float triangle = Vector3.Cross(ab, ac).magnitude * 0.5f;
+                    area += triangle;
+
+                    float u1 = uvs[b].x - uvs[a].x;
+                    float v1 = uvs[b].y - uvs[a].y;
+                    float u2 = uvs[c].x - uvs[a].x;
+                    float v2 = uvs[c].y - uvs[a].y;
+                    float determinant = u1 * v2 - v1 * u2;
+                    if (Mathf.Abs(determinant) < 1e-12f)
+                    {
+                        continue;
+                    }
+                    mapped += triangle;
+                    alongU += triangle * ((ab * v2 - ac * v1) * (1f / determinant)).magnitude;
+                    alongV += triangle * ((ac * u1 - ab * u2) * (1f / determinant)).magnitude;
                 }
             }
-            return area;
+
+            if (mapped <= 0f)
+            {
+                float side = Mathf.Sqrt(area);
+                return new Vector2(side, side);
+            }
+
+            float width = alongU / mapped * bounds.width;
+            float height = alongV / mapped * bounds.height;
+
+            // UVs that are nearly empty shouldn't take the space of everything else
+            float limit = area * MaxEmptySpace;
+            float shrink = width * height > limit ? Mathf.Sqrt(limit / (width * height)) : 1f;
+            return new Vector2(width * shrink, height * shrink);
         }
 
-        /// <summary>Gives every item its own square, as detailed as fits. Returns the number of pages.</summary>
-        internal static int AssignAtlas(List<Item> items)
+        /// <summary>Gives every item its own rectangle, as detailed as fits. Returns the number of pages.</summary>
+        internal static int AssignAtlas(List<Item> items, AtlasBudget budget, out int pageSize)
         {
+            pageSize = budget.pageSize;
             if (items.Count == 0)
             {
                 return 0;
             }
 
             var order = new List<Item>(items);
-            order.Sort((a, b) => b.area.CompareTo(a.area));
+            order.Sort((a, b) => b.extent.y.CompareTo(a.extent.y));
 
-            for (float density = MaxTexelsPerUnit; density > 0.01f; density *= 0.8f)
+            // small scenes don't need the big pages
+            float longest = 0f;
+            foreach (var item in items)
             {
-                int pages = TryAssign(order, density);
+                longest = Mathf.Max(longest, Mathf.Max(item.extent.x, item.extent.y));
+            }
+            for (int size = MinPageSize; size < budget.pageSize; size *= 2)
+            {
+                if (longest * budget.texelsPerUnit <= size - Padding && TryAssign(order, budget.texelsPerUnit, size, 1) > 0)
+                {
+                    pageSize = size;
+                    return 1;
+                }
+            }
+
+            for (float density = budget.texelsPerUnit; density > 0.01f; density *= 0.9f)
+            {
+                int pages = TryAssign(order, density, budget.pageSize, budget.maxPages);
                 if (pages > 0)
                 {
                     return pages;
@@ -488,7 +542,7 @@ namespace BakeryGlimPreview
             throw new PreviewException("This scene has too many static objects to preview.");
         }
 
-        static int TryAssign(List<Item> order, float density)
+        static int TryAssign(List<Item> order, float density, int pageSize, int maxPages)
         {
             int page = 0;
             int x = 0;
@@ -496,18 +550,18 @@ namespace BakeryGlimPreview
             int rowHeight = 0;
             foreach (var item in order)
             {
-                int tile = Mathf.Clamp(Mathf.CeilToInt(Mathf.Sqrt(item.area) * density), MinTile, MaxTile);
-                int outer = tile + Padding;
+                int width = Mathf.Clamp(Mathf.CeilToInt(item.extent.x * density), MinTile, pageSize - Padding);
+                int height = Mathf.Clamp(Mathf.CeilToInt(item.extent.y * density), MinTile, pageSize - Padding);
 
-                if (x + outer > PageSize)
+                if (x + width + Padding > pageSize)
                 {
                     x = 0;
                     y += rowHeight;
                     rowHeight = 0;
                 }
-                if (y + outer > PageSize)
+                if (y + height + Padding > pageSize)
                 {
-                    if (++page >= MaxPages)
+                    if (++page >= maxPages)
                     {
                         return 0;
                     }
@@ -516,15 +570,15 @@ namespace BakeryGlimPreview
                     rowHeight = 0;
                 }
 
-                float scaleX = (float)tile / PageSize / Mathf.Max(item.uvBounds.width, 1e-6f);
-                float scaleY = (float)tile / PageSize / Mathf.Max(item.uvBounds.height, 1e-6f);
+                float scaleX = (float)width / pageSize / Mathf.Max(item.uvBounds.width, 1e-6f);
+                float scaleY = (float)height / pageSize / Mathf.Max(item.uvBounds.height, 1e-6f);
                 item.page = page;
                 item.atlasST = new Vector4(scaleX, scaleY,
-                    (x + Padding * 0.5f) / PageSize - item.uvBounds.x * scaleX,
-                    (y + Padding * 0.5f) / PageSize - item.uvBounds.y * scaleY);
+                    (x + Padding * 0.5f) / pageSize - item.uvBounds.x * scaleX,
+                    (y + Padding * 0.5f) / pageSize - item.uvBounds.y * scaleY);
 
-                x += outer;
-                rowHeight = Mathf.Max(rowHeight, outer);
+                x += width + Padding;
+                rowHeight = Mathf.Max(rowHeight, height + Padding);
             }
             return page + 1;
         }

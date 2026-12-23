@@ -11,7 +11,7 @@ namespace BakeryGlimPreview
     internal static class SceneImage
     {
         const double ResizeDelay = 0.15;
-        const uint Samples = 512;
+        const float MaxPixels = 4096f * 2160f; // when rendering above the view's own resolution
         const uint ThrottleMs = 4;
         const string ScaleKey = "BakeryGlimPreview.Scale";
 
@@ -29,12 +29,26 @@ namespace BakeryGlimPreview
 
         public static float Scale
         {
-            get { return Mathf.Clamp(EditorPrefs.GetFloat(ScaleKey, 1f), 0.25f, 1f); }
+            get { return Mathf.Clamp(EditorPrefs.GetFloat(ScaleKey, 1f), 0.25f, 2f); }
             set
             {
                 if (value != Scale)
                 {
                     EditorPrefs.SetFloat(ScaleKey, value);
+                }
+            }
+        }
+
+        /// <summary>More samples give less grain, but take longer to finish.</summary>
+        static uint Samples
+        {
+            get
+            {
+                switch (PreviewSession.Quality)
+                {
+                    case Quality.Low: return 512;
+                    case Quality.High: return 2048;
+                    default: return 1024;
                 }
             }
         }
@@ -113,9 +127,15 @@ namespace BakeryGlimPreview
 
         static void UpdateSize(Camera camera)
         {
+            float scale = Scale;
+            if (scale > 1f)
+            {
+                float pixels = Mathf.Max(1f, (float)camera.pixelWidth * camera.pixelHeight);
+                scale = Mathf.Clamp(Mathf.Sqrt(MaxPixels / pixels), 1f, scale);
+            }
             var wanted = new Vector2Int(
-                Mathf.Max(1, Mathf.RoundToInt(camera.pixelWidth * Scale)),
-                Mathf.Max(1, Mathf.RoundToInt(camera.pixelHeight * Scale)));
+                Mathf.Max(1, Mathf.RoundToInt(camera.pixelWidth * scale)),
+                Mathf.Max(1, Mathf.RoundToInt(camera.pixelHeight * scale)));
 
             double time = EditorApplication.timeSinceStartup;
             if (wanted != _wantedSize)
