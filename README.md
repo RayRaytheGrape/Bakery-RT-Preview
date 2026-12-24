@@ -1,6 +1,6 @@
 # Bakery Glim Preview
 
-This was created because for some reason a real time preview is not included in the 55 dollar program. Made for VRChat worlds. Uses [Glim](https://github.com/z3y/glim) to do the rendering.
+This was something that should've been included in Bakery. Best for VRChat worlds. Uses [Glim](https://github.com/z3y/glim) to do the rendering.
 
 You need Bakery already in your project. You don't need to install Glim, the part that does the rendering is included. This isn't related to the paid Bakery add-on.
 
