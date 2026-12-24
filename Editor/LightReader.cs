@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace BakeryGlimPreview
 {
@@ -16,7 +18,8 @@ namespace BakeryGlimPreview
         readonly int _lightsPerPhysical;
         readonly List<MonoBehaviour> _sources = new List<MonoBehaviour>();
         readonly List<bool> _split = new List<bool>(); // physical lights that are made of several
-        readonly List<Texture2D> _cookies = new List<Texture2D>();
+        readonly List<Object> _maskSources = new List<Object>();
+        readonly List<LightMask> _masks = new List<LightMask>(); // null when it couldn't be read
         readonly List<NativeRenderer.LightData> _result = new List<NativeRenderer.LightData>();
 
         public LightReader(List<MonoBehaviour> bakeryLights)
@@ -40,11 +43,7 @@ namespace BakeryGlimPreview
 
                 _sources.Add(light);
                 _split.Add(_falloff == FalloffMode.Combined && IsPhysical(light));
-                var cookie = Cookie(light);
-                if (cookie && !_cookies.Contains(cookie))
-                {
-                    _cookies.Add(cookie);
-                }
+                AddMask(light);
             }
         }
 
@@ -54,9 +53,10 @@ namespace BakeryGlimPreview
             get { return _falloff != FalloffMode.Physical; }
         }
 
-        public List<Texture2D> Cookies
+        /// <summary>The textures lights shine through, in the order the lights refer to them.</summary>
+        public List<CookieTexture> Cookies
         {
-            get { return _cookies; }
+            get { return _masks.FindAll(m => m != null).ConvertAll(m => m.texture); }
         }
 
         /// <summary>
@@ -70,10 +70,11 @@ namespace BakeryGlimPreview
             // The renderer ignores an empty list and would keep showing the old lights
             _result.Add(Off());
 
+            bool show = (PreviewSession.Show & Parts.Lights) != 0;
             for (int i = 0; i < _sources.Count; i++)
             {
                 var source = _sources[i];
-                var light = source && source.isActiveAndEnabled ? Convert(source) : Off();
+                var light = show && source && source.isActiveAndEnabled ? Convert(source) : Off();
                 if (!_split[i])
                 {
                     _result.Add(light);
@@ -128,6 +129,10 @@ namespace BakeryGlimPreview
                     light.type = NativeRenderer.Directional;
                     light.radiusOrAngle = Mathf.Atan(BakeryReader.Float(source, "shadowSpread", 0.01f));
                     light.castShadows = CastShadows(source);
+                    if (BakeryReader.OptionalTexture(source, "cloudShadow"))
+                    {
+                        BakeryReader.Note("Texture projection on Direct Lights isn't previewed.");
+                    }
                     break;
 
                 case BakeryReader.Point:
@@ -157,9 +162,24 @@ namespace BakeryGlimPreview
             light.radiusOrAngle = BakeryReader.Float(source, "shadowSpread", 0.05f);
             light.castShadows = CastShadows(source);
 
-            if (mode == BakeryReader.ProjCubemap || mode == BakeryReader.ProjIes)
+            var mask = MaskSource(source);
+            int index = mask ? _maskSources.IndexOf(mask) : -1;
+            if (index >= 0 && _masks[index] != null)
             {
-                BakeryReader.Note("Cubemap and IES point lights are previewed as plain point lights.");
+                light.cookie = (uint)_masks.GetRange(0, index).FindAll(m => m != null).Count;
+                light.color *= _masks[index].peak;
+            }
+
+            if (mode == BakeryReader.ProjCubemap)
+            {
+                light.direction = -source.transform.forward;
+            }
+            if (mode == BakeryReader.ProjIes)
+            {
+                // IES files point down unless Bakery is told to use the light's forward direction
+                bool forward = BakeryReader.OptionalInt(source, "directionMode", 0) == 1;
+                light.direction = forward ? -source.transform.forward : source.transform.up;
+                light.up = forward ? source.transform.up : source.transform.forward;
             }
             if (mode != BakeryReader.ProjCone && mode != BakeryReader.ProjCookie)
             {
@@ -173,21 +193,58 @@ namespace BakeryGlimPreview
             light.innerPercent = mode == BakeryReader.ProjCone
                 ? Mathf.Clamp(BakeryReader.Float(source, "innerAngle", 0f), 0f, 100f)
                 : 100f;
-
-            var cookie = Cookie(source);
-            int index = cookie ? _cookies.IndexOf(cookie) : -1;
-            if (index >= 0)
-            {
-                light.cookie = (uint)index;
-            }
         }
 
-        static Texture2D Cookie(MonoBehaviour source)
+        void AddMask(MonoBehaviour light)
         {
-            return BakeryReader.Kind(source) == BakeryReader.Point &&
-                BakeryReader.Int(source, "projMode", BakeryReader.ProjOmni) == BakeryReader.ProjCookie
-                ? BakeryReader.Texture(source, "cookie") as Texture2D
-                : null;
+            var source = MaskSource(light);
+            if (!source || _maskSources.Contains(source))
+            {
+                return;
+            }
+
+            LightMask mask = null;
+            if (source is Cubemap)
+            {
+                mask = LightMask.FromCubemap((Cubemap)source);
+            }
+            else if (source is Texture2D && Mode(light) == BakeryReader.ProjCookie)
+            {
+                mask = LightMask.FromCookie((Texture2D)source);
+            }
+            else
+            {
+                try
+                {
+                    mask = LightMask.FromIes(source);
+                    BakeryReader.Note("IES lights are close but not exact: their brightness and turn can differ from Bakery.");
+                }
+                catch (Exception e)
+                {
+                    BakeryReader.Note("The IES file '" + source.name + "' couldn't be read (" + e.Message + "), so its lights are previewed as plain point lights.");
+                }
+            }
+            _maskSources.Add(source);
+            _masks.Add(mask);
+        }
+
+        static int Mode(MonoBehaviour light)
+        {
+            return BakeryReader.Kind(light) == BakeryReader.Point
+                ? BakeryReader.Int(light, "projMode", BakeryReader.ProjOmni)
+                : BakeryReader.ProjOmni;
+        }
+
+        /// <summary>The cookie, cubemap or IES file a light shines through, or null.</summary>
+        public static Object MaskSource(MonoBehaviour light)
+        {
+            switch (Mode(light))
+            {
+                case BakeryReader.ProjCookie: return BakeryReader.Texture(light, "cookie") as Texture2D;
+                case BakeryReader.ProjCubemap: return BakeryReader.Texture(light, "cubemap") as Cubemap;
+                case BakeryReader.ProjIes: return BakeryReader.IesFile(light);
+                default: return null;
+            }
         }
 
         static byte CastShadows(MonoBehaviour source)

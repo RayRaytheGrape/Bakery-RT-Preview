@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using UnityEditor;
 using UnityEngine;
 
@@ -9,7 +11,7 @@ namespace BakeryGlimPreview
         static void Open()
         {
             var window = GetWindow<PreviewWindow>("Glim Preview");
-            window.minSize = new Vector2(260, 170);
+            window.minSize = new Vector2(260, 260);
         }
 
         void OnInspectorUpdate()
@@ -50,6 +52,8 @@ namespace BakeryGlimPreview
 
             EditorGUI.BeginChangeCheck();
             SceneImage.Exposure = EditorGUILayout.Slider("Exposure", SceneImage.Exposure, 0f, 10f);
+            SceneImage.Compare = EditorGUILayout.Slider(
+                new GUIContent("Compare", "Slides the preview away to show the scene with its last bake"), SceneImage.Compare, 0f, 1f);
             if (EditorGUI.EndChangeCheck())
             {
                 SceneView.RepaintAll();
@@ -58,6 +62,9 @@ namespace BakeryGlimPreview
             SceneImage.Scale = EditorGUILayout.Slider(
                 new GUIContent("Resolution", "Above 1 smooths jagged edges, but is slower"), SceneImage.Scale, 0.25f, 2f);
 
+            PreviewSession.Show = (Parts)EditorGUILayout.EnumFlagsField(
+                new GUIContent("Show", "Turn off textures to see only the lighting, or lights, sky or glowing materials to see what each one adds"),
+                PreviewSession.Show);
 
             PreviewSession.AutoRefresh = EditorGUILayout.Toggle(
                 new GUIContent("Auto refresh", "Restarts the preview when geometry, materials, the sky or Light Meshes change"),
@@ -70,10 +77,42 @@ namespace BakeryGlimPreview
                     PreviewSession.Refresh();
                 }
             }
+            using (new EditorGUI.DisabledScope(!open || !SceneImage.HasImage))
+            {
+                if (GUILayout.Button("Save Picture"))
+                {
+                    SavePicture();
+                    GUIUtility.ExitGUI();
+                }
+            }
+
+            if (PreviewSession.Show != PreviewSession.Everything)
+            {
+                EditorGUILayout.HelpBox("Some parts are turned off under Show, so this isn't the full lighting.", MessageType.Info);
+            }
 
             foreach (var note in BakeryReader.Notes)
             {
                 EditorGUILayout.HelpBox(note, MessageType.Warning);
+            }
+        }
+
+        static void SavePicture()
+        {
+            var png = SceneImage.ToPng();
+            var path = EditorUtility.SaveFilePanel("Save Picture",
+                Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Bakery preview", "png");
+            if (string.IsNullOrEmpty(path))
+            {
+                return;
+            }
+            try
+            {
+                File.WriteAllBytes(path, png);
+            }
+            catch (Exception e)
+            {
+                EditorUtility.DisplayDialog("Save Picture", "The picture couldn't be saved: " + e.Message, "OK");
             }
         }
     }

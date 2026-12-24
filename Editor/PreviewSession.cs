@@ -8,6 +8,16 @@ using UnityEngine.SceneManagement;
 
 namespace BakeryGlimPreview
 {
+    /// <summary>What the preview shows. Turning parts off helps to see where light comes from.</summary>
+    [Flags]
+    public enum Parts
+    {
+        Textures = 1,
+        Lights = 2,
+        Sky = 4,
+        GlowingMaterials = 8
+    }
+
     /// <summary>
     /// Opens and closes the preview and keeps it in sync with the Bakery lights.
     /// Nothing runs until Open is called, and the scene is only ever read.
@@ -17,6 +27,7 @@ namespace BakeryGlimPreview
         const string Title = "Bakery Glim Preview";
         const string AutoRefreshKey = "BakeryGlimPreview.AutoRefresh";
         const string QualityKey = "BakeryGlimPreview.Quality";
+        public const Parts Everything = Parts.Textures | Parts.Lights | Parts.Sky | Parts.GlowingMaterials;
         const double CheckInterval = 0.5;
         const int StopTimeoutMs = 10000;
 
@@ -25,6 +36,7 @@ namespace BakeryGlimPreview
         static State _state = State.Idle;
         static LightReader _lights;
         static MonoBehaviour _settings;
+        static Parts _show = Everything;
         static double _nextCheck;
         static int _startedWith;
         static int _lastSeen;
@@ -54,6 +66,21 @@ namespace BakeryGlimPreview
                 if (value != Quality)
                 {
                     EditorPrefs.SetInt(QualityKey, (int)value);
+                    Refresh();
+                }
+            }
+        }
+
+        /// <summary>Not remembered on purpose, so nobody wonders later why something is missing.</summary>
+        public static Parts Show
+        {
+            get { return _show; }
+            set
+            {
+                value &= Everything;
+                if (value != _show)
+                {
+                    _show = value;
                     Refresh();
                 }
             }
@@ -197,14 +224,15 @@ namespace BakeryGlimPreview
                 data.unityFalloff = _lights.UnityFalloff;
                 data.lights = new List<NativeRenderer.LightData>(_lights.Read());
                 NoteUnsupportedSettings();
-                foreach (var cookie in _lights.Cookies)
-                {
-                    data.cookies.Add(MaterialCapture.ReadCookie(cookie));
-                }
+                data.cookies.AddRange(_lights.Cookies);
                 SkyReader.Read(bakeryLights, data);
+                if ((Show & Parts.Sky) == 0)
+                {
+                    Array.Clear(data.sky, 0, data.sky.Length);
+                }
                 using (var export = new SceneExport(bakeryLights, data.emissiveBoost,
                     BakeryReader.SettingLike(_settings, "dither", 0f) > 0f,
-                    AtlasBudget.For(Quality, SystemInfo.graphicsMemorySize)))
+                    AtlasBudget.For(Quality, SystemInfo.graphicsMemorySize), Show))
                 {
                     export.Write(data);
                 }
@@ -302,10 +330,10 @@ namespace BakeryGlimPreview
 
                     if (kind == BakeryReader.Point)
                     {
-                        var cookie = BakeryReader.Texture(l, "cookie");
+                        var mask = LightReader.MaskSource(l);
                         hash = hash * 31 + BakeryReader.Int(l, "projMode", 0);
                         hash = hash * 31 + (BakeryReader.Bool(l, "realisticFalloff", false) ? 1 : 0);
-                        hash = hash * 31 + (cookie ? cookie.GetHashCode() : 0);
+                        hash = hash * 31 + (mask ? mask.GetHashCode() : 0);
                     }
                     else if (kind == BakeryReader.Sky)
                     {

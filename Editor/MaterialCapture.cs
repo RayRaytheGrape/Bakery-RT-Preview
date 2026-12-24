@@ -39,6 +39,8 @@ namespace BakeryGlimPreview
         Mesh _quad;
         byte[] _black;
 
+        static readonly Color PlainWhite = new Color(0.8f, 0.8f, 0.8f, 1f);
+
         public MaterialCapture()
         {
             for (int i = 0; i < Vectors.Length; i++)
@@ -119,14 +121,18 @@ namespace BakeryGlimPreview
 
         static readonly ShaderTagId LightMode = new ShaderTagId("LightMode");
 
-        public AtlasPage Capture(List<SceneExport.Item> items, int size)
+        public AtlasPage Capture(List<SceneExport.Item> items, int size, Parts show)
         {
-            bool emissive = items.Exists(item => Array.Exists(item.captured, m => m && IsEmissive(m)));
+            // Light Meshes are lights, so they count as those and keep their own color
+            bool textures = (show & Parts.Textures) != 0;
+            var colored = textures ? items : items.FindAll(item => item.lightMesh);
+            var glowing = items.FindAll(item => (show & (item.lightMesh ? Parts.Lights : Parts.GlowingMaterials)) != 0);
+            bool emissive = glowing.Exists(item => Array.Exists(item.captured, m => m && IsEmissive(m)));
             return new AtlasPage
             {
                 size = size,
-                albedo = Draw(size, false, cmd => DrawItems(cmd, items, size, false)),
-                emission = emissive ? Draw(size, true, cmd => DrawItems(cmd, items, size, true)) : Black(size),
+                albedo = Draw(size, false, textures ? Color.gray : PlainWhite, cmd => DrawItems(cmd, colored, size, false)),
+                emission = emissive ? Draw(size, true, Color.black, cmd => DrawItems(cmd, glowing, size, true)) : Black(size),
             };
         }
 
@@ -140,7 +146,7 @@ namespace BakeryGlimPreview
             return _black;
         }
 
-        static byte[] Draw(int size, bool emission, Action<CommandBuffer> draw)
+        static byte[] Draw(int size, bool emission, Color background, Action<CommandBuffer> draw)
         {
             var target = new RenderTexture(new RenderTextureDescriptor
             {
@@ -159,7 +165,7 @@ namespace BakeryGlimPreview
                 using (var cmd = new CommandBuffer())
                 {
                     cmd.SetRenderTarget(target);
-                    cmd.ClearRenderTarget(true, true, emission ? Color.black : Color.gray);
+                    cmd.ClearRenderTarget(true, true, background);
                     draw(cmd);
                     Graphics.ExecuteCommandBuffer(cmd);
                 }
@@ -232,7 +238,7 @@ namespace BakeryGlimPreview
             }
         }
 
-        public AtlasPage CaptureTerrain(TerrainData data, int size)
+        public AtlasPage CaptureTerrain(TerrainData data, int size, bool plain)
         {
             if (!_terrainMaterial)
             {
@@ -251,7 +257,9 @@ namespace BakeryGlimPreview
             return new AtlasPage
             {
                 size = size,
-                albedo = Draw(size, false, cmd => DrawTerrain(cmd, data)),
+                albedo = plain
+                    ? Draw(size, false, PlainWhite, delegate { })
+                    : Draw(size, false, Color.gray, cmd => DrawTerrain(cmd, data)),
                 emission = Black(size),
             };
         }

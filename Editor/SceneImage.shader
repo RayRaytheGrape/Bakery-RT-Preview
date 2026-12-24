@@ -1,4 +1,4 @@
-// From Glim by z3y, MIT license, with exposure added. See ThirdParty/README.md
+// From Glim by z3y, MIT license, with exposure and the compare line added. See ThirdParty/README.md
 // Draws the path traced preview over the whole scene view, before post processing so it still applies.
 // The queue and depth write are set by SceneImage.cs per render pipeline.
 Shader "Hidden/BakeryGlimPreview/SceneImage"
@@ -7,6 +7,7 @@ Shader "Hidden/BakeryGlimPreview/SceneImage"
     {
         _MainTex ("Preview", 2D) = "black" {}
         _Exposure ("Exposure", Float) = 1
+        _Split ("Compare line", Float) = 1
         // 1: writes near plane depth so nothing drawn after the quad (skybox, transparents) covers it.
         // the camera depth texture is already rendered at that point, so effects using it keep the scene depth
         [Toggle] _ZWrite ("Write Near Depth", Float) = 0
@@ -35,6 +36,7 @@ Shader "Hidden/BakeryGlimPreview/SceneImage"
             SamplerState sampler_MainTex;
             float _ZWrite;
             float _Exposure;
+            float _Split;
 
             #ifdef _SCREEN_SPACE_OCCLUSION
             // URP globals, same as URP's AmbientOcclusion.hlsl
@@ -72,6 +74,14 @@ Shader "Hidden/BakeryGlimPreview/SceneImage"
 
             float4 frag(Varyings input) : SV_Target
             {
+                // right of the line, the normal scene stays visible
+                float left = _Split - input.uv.x;
+                clip(left);
+                if (_Split < 1.0 && left < fwidth(input.uv.x) * 2.0)
+                {
+                    return float4(1.0, 1.0, 1.0, 1.0);
+                }
+
                 float3 color = _MainTex.SampleLevel(sampler_MainTex, input.uv, 0).rgb;
 
                 // a single NaN or inf would spread over the whole screen with bloom

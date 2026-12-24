@@ -170,6 +170,20 @@ namespace BakeryGlimPreview
             return v is float ? (float)v : fallback;
         }
 
+        /// <summary>Like Int, but for settings only some Bakery versions have.</summary>
+        public static int OptionalInt(MonoBehaviour mb, string field, int fallback)
+        {
+            var v = Get(mb, field);
+            return v == null ? fallback : Convert.ToInt32(v);
+        }
+
+        /// <summary>The IES file of a point light, or null.</summary>
+        public static UnityEngine.Object IesFile(MonoBehaviour mb)
+        {
+            var file = Raw(mb, "iesFile") as UnityEngine.Object;
+            return file ? file : null;
+        }
+
         public static bool OptionalBool(MonoBehaviour mb, string field, bool fallback)
         {
             var v = Get(mb, field);

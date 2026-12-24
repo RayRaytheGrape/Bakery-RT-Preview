@@ -16,6 +16,7 @@ namespace BakeryGlimPreview
         const string ScaleKey = "BakeryGlimPreview.Scale";
 
         public static float Exposure = 1f;
+        public static float Compare; // how much of the view shows the normal scene, from the right
         public static NativeRenderer.Stats Stats;
 
         static SceneView _view;
@@ -169,6 +170,46 @@ namespace BakeryGlimPreview
             _texture.Apply(false, false);
         }
 
+        public static bool HasImage
+        {
+            get { return _texture; }
+        }
+
+        /// <summary>The current image as a PNG, with the exposure applied.</summary>
+        public static byte[] ToPng()
+        {
+            var colors = _texture.GetPixels();
+            int width = _texture.width;
+            int height = _texture.height;
+            var pixels = new Color32[colors.Length];
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    // the first row is the top of the image, but PNGs are written from the last one
+                    var c = colors[(height - 1 - y) * width + x];
+                    pixels[y * width + x] = new Color32(ToByte(c.r), ToByte(c.g), ToByte(c.b), 255);
+                }
+            }
+
+            var picture = new Texture2D(width, height, TextureFormat.RGB24, false);
+            try
+            {
+                picture.SetPixels32(pixels);
+                return picture.EncodeToPNG();
+            }
+            finally
+            {
+                Object.DestroyImmediate(picture);
+            }
+        }
+
+        static byte ToByte(float linear)
+        {
+            float value = float.IsNaN(linear) ? 0f : Mathf.Clamp01(linear * Exposure);
+            return (byte)Mathf.RoundToInt(Mathf.LinearToGammaSpace(value) * 255f);
+        }
+
         static void Draw(SceneView view)
         {
             if (view != _view)
@@ -195,6 +236,7 @@ namespace BakeryGlimPreview
             _material.renderQueue = (int)(builtIn ? RenderQueue.GeometryLast : RenderQueue.Overlay);
             _material.SetFloat("_ZWrite", builtIn ? 1f : 0f);
             _material.SetFloat("_Exposure", Exposure);
+            _material.SetFloat("_Split", 1f - Compare);
             Graphics.DrawMesh(_quad, Matrix4x4.identity, _material, 0, view.camera, 0, null, false, false, false);
         }
 

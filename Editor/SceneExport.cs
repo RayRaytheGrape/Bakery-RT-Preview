@@ -31,6 +31,7 @@ namespace BakeryGlimPreview
             public Material[] materials;
             public Material[] captured; // the same, except for stand-ins
             public bool noShadows;
+            public bool lightMesh;
             public Rect uvBounds;
             public Vector2 extent; // meters
             public int page;
@@ -41,18 +42,20 @@ namespace BakeryGlimPreview
         readonly float _emissiveBoost;
         readonly bool _dither;
         readonly AtlasBudget _budget;
+        readonly Parts _show;
         readonly Dictionary<Material, Material> _standIns = new Dictionary<Material, Material>();
         readonly List<Item> _items = new List<Item>();
         readonly List<Object> _temporary = new List<Object>();
         readonly Dictionary<Mesh, Mesh> _prepared = new Dictionary<Mesh, Mesh>();
         readonly Dictionary<Texture, int> _alphaIndices = new Dictionary<Texture, int>();
 
-        public SceneExport(List<MonoBehaviour> bakeryLights, float emissiveBoost, bool ditherTransparency, AtlasBudget budget)
+        public SceneExport(List<MonoBehaviour> bakeryLights, float emissiveBoost, bool ditherTransparency, AtlasBudget budget, Parts show)
         {
             _lights = bakeryLights;
             _emissiveBoost = emissiveBoost;
             _dither = ditherTransparency;
             _budget = budget;
+            _show = show;
         }
 
         public void Write(SceneData result)
@@ -66,7 +69,7 @@ namespace BakeryGlimPreview
                 for (int i = 0; i < pages; i++)
                 {
                     int page = i;
-                    result.pages.Add(capture.Capture(_items.FindAll(item => item.page == page), pageSize));
+                    result.pages.Add(capture.Capture(_items.FindAll(item => item.page == page), pageSize, _show));
                 }
 
                 foreach (var item in _items)
@@ -174,6 +177,7 @@ namespace BakeryGlimPreview
                     continue;
                 }
                 lightMeshes.Add(renderer);
+                _items[_items.Count - 1].lightMesh = true;
                 if (!BakeryReader.OptionalBool(light, "selfShadow", true))
                 {
                     _items[_items.Count - 1].noShadows = true;
@@ -835,7 +839,7 @@ namespace BakeryGlimPreview
                 indices = indices.ToArray(),
                 page = result.pages.Count,
             });
-            result.pages.Add(capture.CaptureTerrain(data, TerrainPageSize));
+            result.pages.Add(capture.CaptureTerrain(data, TerrainPageSize, (_show & Parts.Textures) == 0));
         }
     }
 
